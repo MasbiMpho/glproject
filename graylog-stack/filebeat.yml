@@ -1,0 +1,28 @@
+filebeat.inputs:
+  - type: log
+    enabled: true
+    paths:
+      - /var/log/app/hello-world-api.json
+    # Tell Filebeat each line is a complete JSON object
+    json.keys_under_root: true
+    json.overwrite_keys: true
+    json.add_error_key: true
+    # Tag logs so Graylog can identify the source
+    tags: ["hello-world-api", "spring-boot"]
+    fields:
+      service: hello-world-api
+      environment: local
+    fields_under_root: true
+
+# Send to Graylog's Beats input (port 5044)
+output.logstash:
+  hosts: ["graylog:5044"]
+
+# Filebeat internal logging
+logging.level: info
+logging.to_files: true
+logging.files:
+  path: /var/log/filebeat
+  name: filebeat
+  keepfiles: 7
+  permissions: 0644
