@@ -1,0 +1,105 @@
+version: "3.8"
+
+# ─────────────────────────────────────────────
+#  Full stack:
+#    mongo        – Graylog config store
+#    elasticsearch – Graylog index store
+#    graylog      – Log management UI
+#    hello-api    – Spring Boot app (Podman container)
+#    filebeat     – Ships app logs → Graylog
+# ─────────────────────────────────────────────
+
+networks:
+  logging-net:
+    driver: bridge
+
+volumes:
+  mongo-data:
+  es-data:
+  graylog-data:
+  app-logs:          # shared between hello-api and filebeat
+
+services:
+
+  # ── MongoDB (Graylog config store) ──────────
+  mongo:
+    image: mongo:6.0
+    container_name: mongo
+    networks:
+      - logging-net
+    volumes:
+      - mongo-data:/data/db
+    restart: unless-stopped
+
+  # ── Elasticsearch (Graylog index backend) ───
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false   # disable TLS for local dev
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    networks:
+      - logging-net
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    restart: unless-stopped
+
+  # ── Graylog ─────────────────────────────────
+  graylog:
+    image: graylog/graylog:6.0
+    container_name: graylog
+    depends_on:
+      - mongo
+      - elasticsearch
+    environment:
+      # CHANGE THIS in production – must be at least 16 chars
+      - GRAYLOG_PASSWORD_SECRET=supersecretpassword123
+      # Default admin password: "admin"  (sha256 of "admin")
+      - GRAYLOG_ROOT_PASSWORD_SHA2=8c6976e5b5410415bde908bd4dee15dfb167a9c873fc4bb8a81f6f2ab448a918
+      - GRAYLOG_HTTP_EXTERNAL_URI=http://127.0.0.1:9000/
+      - GRAYLOG_ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - GRAYLOG_MONGODB_URI=mongodb://mongo:27017/graylog
+    networks:
+      - logging-net
+    ports:
+      - "9000:9000"     # Graylog Web UI
+      - "5044:5044"     # Beats input (Filebeat → Graylog)
+      - "12201:12201/udp" # GELF UDP input (optional)
+    volumes:
+      - graylog-data:/usr/share/graylog/data
+    restart: unless-stopped
+
+  # ── Spring Boot Hello World API ─────────────
+  hello-api:
+    build:
+      context: ../hello-world-api
+      dockerfile: Dockerfile
+    container_name: hello-api
+    networks:
+      - logging-net
+    ports:
+      - "8080:8080"
+    volumes:
+      - app-logs:/var/log/app   # logs written here, read by Filebeat
+    restart: unless-stopped
+
+  # ── Filebeat ────────────────────────────────
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:8.13.0
+    container_name: filebeat
+    user: root                  # needed to read /var/log/app
+    depends_on:
+      - graylog
+      - hello-api
+    networks:
+      - logging-net
+    volumes:
+      - ./filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - app-logs:/var/log/app:ro  # same volume as hello-api
+    command: filebeat -e --strict.perms=false
+    restart: unless-stopped
